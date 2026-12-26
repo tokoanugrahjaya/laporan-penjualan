@@ -1,12 +1,13 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowDownAZ, ArrowUpAZ, BarChart3, ChevronDown, ChevronUp, CircleCheck, CloudOff, FileSpreadsheet, FilterX, History, LogOut, Minus, Plus, Printer, Redo2, RefreshCw, Search, Trash2, Undo2, UserRound, Wallet, X } from 'lucide-react';
-import { namaSheet, type SheetId } from '@/lib/rumus';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowDownAZ, ArrowUpAZ, BadgeCheck, BarChart3, ChevronDown, ChevronUp, CircleCheck, CloudOff, FileSpreadsheet, FilterX, History, LogOut, Minus, Plus, Printer, Redo2, RefreshCw, Search, Trash2, Undo2, UserRound, Wallet, X } from 'lucide-react';
+import { namaSheet, PUSAT, type SheetId } from '@/lib/rumus';
 import { GalatApi, Gudang, minta, type Pengguna } from '@/lib/gudang';
 import { Lembar, type Kendali } from './Lembar';
 import { Masuk } from './Masuk';
-import { Menu } from './Ui';
+import { Dialog, Menu } from './Ui';
 import { Rekap } from './Rekap';
+import { daftarDana, Persetujuan } from './Persetujuan';
 import { PanelBantuan, PanelCadangan, PanelLaporan, PanelModal, PanelPengguna, PanelRiwayat, PanelSandi } from './Panel';
 
 const simpanan = {
@@ -44,8 +45,9 @@ function Ruang({ p, keluar }: { p: Pengguna; keluar(): void }) {
   const [g] = useState(() => new Gudang(p));
   const versi = useSyncExternalStore(g.langganan, g.ambilVersi, g.ambilVersi);
   const kunciUi = `aj:ui:${p.id}`;
-  const [ui, setUi] = useState(() => ({ tab: p.sheets[0] as SheetId | 'rekap', zoom: 1, beku: true, lewati: false, ...(simpanan.ambil(kunciUi) ?? {}) }));
-  const tab: SheetId | 'rekap' = ui.tab === 'rekap' || p.sheets.includes(ui.tab) ? ui.tab : p.sheets[0];
+  const [ui, setUi] = useState(() => ({ tab: p.sheets[0] as SheetId | 'rekap' | 'dana', zoom: 1, beku: true, lewati: false, ...(simpanan.ambil(kunciUi) ?? {}) }));
+  const adaDana = p.sheets.some((s) => s !== PUSAT);
+  const tab: SheetId | 'rekap' | 'dana' = ui.tab === 'rekap' || (ui.tab === 'dana' && adaDana) || p.sheets.includes(ui.tab) ? ui.tab : p.sheets[0];
   const ubahUi = (o: Partial<typeof ui>) => setUi((u: typeof ui) => { const n = { ...u, ...o }; simpanan.isi(kunciUi, n); return n; });
   const [panel, setPanel] = useState<Panel | null>(null);
   const [menu, setMenu] = useState('');
@@ -53,10 +55,13 @@ function Ruang({ p, keluar }: { p: Pengguna; keluar(): void }) {
   const [pesan, setPesan] = useState<{ m: string; n: number } | null>(null);
   const k = useRef<Kendali>(null), kotakCari = useRef<HTMLInputElement>(null);
   const beri = useCallback((m: string) => setPesan((l) => ({ m, n: (l?.n ?? 0) + 1 })), []);
-  const admin = p.peran === 'admin', ubah = p.peran !== 'lihat', lembar = tab !== 'rekap';
+  const admin = p.peran === 'admin', ubah = p.peran !== 'lihat', lembar = tab !== 'rekap' && tab !== 'dana';
 
   useEffect(() => { g.onPesan = beri; g.mulai(); return () => g.berhenti(); }, [g, beri]);
-  useEffect(() => { for (const s of lembar ? [tab as SheetId] : p.sheets) g.buka(s).catch(() => {}); }, [tab, g]);
+  useEffect(() => { for (const s of lembar && !admin ? [tab as SheetId] : p.sheets) g.buka(s).catch(() => {}); }, [tab, g]);
+  // Admin melihat jumlah yang menunggu; cabang melihat jumlah yang ditolak dan harus diperbaiki.
+  const dana = useMemo(() => (adaDana ? daftarDana(g).filter((x) => x.d.s === (admin ? 'menunggu' : 'tolak')).length : 0), [versi]);
+  useEffect(() => { document.title = `${dana ? `(${dana}) ` : ''}ANUGRAH JAYA – Laporan Penjualan`; }, [dana]);
   useEffect(() => { if (!pesan) return; const i = setTimeout(() => setPesan(null), 5000); return () => clearTimeout(i); }, [pesan]);
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
@@ -69,9 +74,11 @@ function Ruang({ p, keluar }: { p: Pengguna; keluar(): void }) {
   }, [lembar]);
 
   const tutup = () => { setPanel(null); setTimeout(() => k.current?.fokus(), 0); };
-  const logout = async () => {
+  const [yakinKeluar, setYakinKeluar] = useState(false);
+  const logout = async (paksa = false) => {
+    setYakinKeluar(false);
     if (g.antre.length) await g.kirim();
-    if (g.antre.length && !confirm('Masih ada perubahan yang belum terkirim ke server. Perubahan itu tetap tersimpan di perangkat ini dan dikirim saat Anda masuk lagi di sini. Keluar sekarang?')) return;
+    if (g.antre.length && !paksa) return setYakinKeluar(true);
     try { await minta('/api/sesi', { method: 'DELETE' }); }
     catch (e: any) { if (e.status === 0) return beri('Tidak ada koneksi. Sambungkan internet dulu untuk keluar dengan aman.'); }
     g.berhenti(); await g.bersihkan(); keluar();
@@ -95,9 +102,9 @@ function Ruang({ p, keluar }: { p: Pengguna; keluar(): void }) {
         <Menu {...M('akun')} kanan label={<><UserRound size={18} /><span className="hp0">{p.nama}</span><ChevronDown size={14} /></>}>
           <div className="menukepala">{p.nama}<small>{p.peran === 'admin' ? 'Admin' : p.peran === 'operator' ? 'Operator' : 'Pengamat'}</small></div>
           {admin && <button onClick={() => setPanel({ j: 'pengguna' })}>Kelola pengguna</button>}
-          <button onClick={() => setPanel({ j: 'sandi' })}>Ganti password</button><hr /><button onClick={logout}>Keluar</button>
+          <button onClick={() => setPanel({ j: 'sandi' })}>Ganti password</button><hr /><button onClick={() => logout()}>Keluar</button>
         </Menu>
-        <button className="keluar hp0" onClick={logout}><LogOut size={16} /> Keluar</button>
+        <button className="keluar hp0" onClick={() => logout()}><LogOut size={16} /> Keluar</button>
       </header>
 
       <nav className="menubar">
@@ -122,14 +129,15 @@ function Ruang({ p, keluar }: { p: Pengguna; keluar(): void }) {
       </div>}
 
       {lembar ? <Lembar key={tab} ref={k} g={g} sheet={tab} zoom={ui.zoom} beku={ui.beku} lewati={ui.lewati} cari={cari} pesan={beri} onCari={setTemu} riwayatBaris={(id) => setPanel({ j: 'riwayat', baris: id })} />
-        : <Rekap g={g} versi={versi} laporan={(a, b) => setPanel({ j: 'laporan', awal: [a, b] })} />}
+        : tab === 'dana' ? <Persetujuan g={g} versi={versi} pesan={beri} /> : <Rekap g={g} versi={versi} laporan={(a, b) => setPanel({ j: 'laporan', awal: [a, b] })} />}
 
       <footer className="bawah">
-        <div className="tabs" role="tablist">{p.sheets.map((s) => <button key={s} role="tab" aria-selected={tab === s} onClick={() => { setCari(''); ubahUi({ tab: s }); }}>{namaSheet(s)}</button>)}<button role="tab" aria-selected={tab === 'rekap'} onClick={() => { setCari(''); ubahUi({ tab: 'rekap' }); }}><BarChart3 size={15} /> Rekap</button></div>
+        <div className="tabs" role="tablist">{p.sheets.map((s) => <button key={s} role="tab" aria-selected={tab === s} onClick={() => { setCari(''); ubahUi({ tab: s }); }}>{namaSheet(s)}</button>)}{adaDana && <button role="tab" aria-selected={tab === 'dana'} onClick={() => { setCari(''); ubahUi({ tab: 'dana' }); }}><BadgeCheck size={15} /> {admin ? 'Persetujuan' : 'Status Dana'}{dana > 0 && <span className="lencana">{dana}</span>}</button>}<button role="tab" aria-selected={tab === 'rekap'} onClick={() => { setCari(''); ubahUi({ tab: 'rekap' }); }}><BarChart3 size={15} /> Rekap</button></div>
         {lembar && <div className="zoom"><button aria-label="Perkecil" onClick={() => setZoom(ui.zoom - 0.1)}><Minus size={15} /></button><span>{Math.round(ui.zoom * 100)}%</span><button aria-label="Perbesar" onClick={() => setZoom(ui.zoom + 0.1)}><Plus size={15} /></button></div>}
       </footer>
 
       {pesan && <div className="pesan" role="alert" key={pesan.n}>{pesan.m}</div>}
+      {yakinKeluar && <Dialog judul="Keluar sekarang?" lebar={440} tutup={() => setYakinKeluar(false)}><p>Masih ada perubahan yang belum terkirim ke server. Perubahan itu tetap tersimpan di perangkat ini dan dikirim saat Anda masuk lagi di sini.</p><div className="kaki"><button className="polos" onClick={() => setYakinKeluar(false)}>Batal</button><button className="utama merah" onClick={() => logout(true)}>Keluar</button></div></Dialog>}
       {panel?.j === 'laporan' && <PanelLaporan g={g} sheet={lembar ? tab : p.sheets.length > 1 ? 'gabungan' : p.sheets[0]} awal={panel.awal} tutup={tutup} pesan={beri} />}
       {panel?.j === 'riwayat' && lembar && <PanelRiwayat g={g} sheet={tab} baris={panel.baris} tutup={tutup} pesan={beri} />}
       {panel?.j === 'modal' && lembar && <PanelModal g={g} sheet={tab} tutup={tutup} pesan={beri} />}

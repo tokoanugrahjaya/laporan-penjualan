@@ -1,5 +1,5 @@
 /** Skema dijalankan otomatis dan aman diulang. Naikkan VERSI bila menambah perubahan. */
-export const VERSI = 1;
+export const VERSI = 2;
 export const SKEMA = `
 create table if not exists meta (kunci text primary key, nilai text not null);
 insert into meta values ('basis', gen_random_uuid()::text) on conflict do nothing;
@@ -47,6 +47,13 @@ create table if not exists baris (
 );
 create index if not exists baris_rev on baris (sheet, rev);
 create index if not exists baris_pos on baris (sheet, pos) where not hapus;
+
+-- Versi 2: persetujuan transfer (tf_) dan cek/giro (gr_) cabang oleh admin pusat
+alter table baris
+  add column if not exists tf_nilai numeric(18,4), add column if not exists tf_status text check (tf_status in ('setuju','tolak')),
+  add column if not exists tf_oleh text, add column if not exists tf_waktu timestamptz, add column if not exists tf_catatan text,
+  add column if not exists gr_nilai numeric(18,4), add column if not exists gr_status text check (gr_status in ('setuju','tolak')),
+  add column if not exists gr_oleh text, add column if not exists gr_waktu timestamptz, add column if not exists gr_catatan text;
 
 create table if not exists kiriman (id uuid primary key, pengguna uuid, waktu timestamptz not null default now());
 

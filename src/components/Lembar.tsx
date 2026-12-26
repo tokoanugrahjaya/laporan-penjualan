@@ -1,11 +1,19 @@
 'use client';
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowDownAZ, ArrowRight, ArrowUpAZ, Check, ChevronDown, Filter, X } from 'lucide-react';
-import { angka, baca, BARIS_AWAL, dalamRentang, FIELD_ANGKA, format, hariIni, hitung, KOLOM, kunciNama, mentah, namaSheet, terisi, tgl, type Baris, type Field, type Hitung, type Nilai, type SheetId } from '@/lib/rumus';
+import { ArrowDownAZ, ArrowRight, ArrowUpAZ, Check, ChevronDown, Filter, Printer, Trash2, X } from 'lucide-react';
+import { angka, baca, BARIS_AWAL, dalamRentang, FIELD_ANGKA, format, hariIni, hitung, KOLOM, kunciNama, mentah, danaDisetujui, namaSheet, statusDana, terisi, tgl, type Baris, type Field, type Hitung, type Nilai, type SheetId } from '@/lib/rumus';
 import type { Gudang, Op } from '@/lib/gudang';
+import { ketDana } from './Persetujuan';
+import { bisaKuitansi, nomorKuitansi } from '@/lib/kuitansi';
+import { Kalender, Tanggal } from './Tanggal';
+import { PanelKuitansi } from './Kuitansi';
+import { Dialog } from './Ui';
 
 const T_HURUF = 24, T_KOP = 58, T_JUDUL = 30, LANGKAH = 1024;
+const W_AKSI = 84;
+/** Kolom yang perlu diisi pengguna. Md dan Stok Awal terisi sendiri, walau tetap bisa diketik. */
+const DIISI = new Set(['E', 'G', 'I', 'J', 'M', 'O', 'P', 'Q', 'S']);
 const KF = 5, KG = 6; // kolom No dan Nama yang dibekukan
 
 export interface Saring { teks?: Set<string>; min?: number | null; maks?: number | null; dari?: string; sampai?: string }
@@ -30,15 +38,16 @@ const kotak = (p: Pilih) => ({ r1: Math.min(p.r, p.r2), r2: Math.max(p.r, p.r2),
 // ---------- Satu baris ----------
 interface PropsBaris {
   b: Hitung | undefined; r: number; no: number; atas: number; c1: number; c2: number; aktif: number; tepiAtas: boolean; tepiBawah: boolean;
-  cocok: boolean; cocokIni: boolean; admin: boolean; editor: ReactNode;
+  cocok: boolean; cocokIni: boolean; admin: boolean; sheet: SheetId; ubah: boolean; editor: ReactNode; aksi(j: 'cetak' | 'hapus', id: string): void;
 }
-const BarisGrid = memo(function BarisGrid({ b, r, no, atas, c1, c2, aktif, tepiAtas, tepiBawah, cocok, cocokIni, admin, editor }: PropsBaris) {
+const BarisGrid = memo(function BarisGrid({ b, r, no, atas, c1, c2, aktif, tepiAtas, tepiBawah, cocok, cocokIni, admin, sheet, ubah, editor, aksi }: PropsBaris) {
   return (
-    <div className="brs" style={{ transform: `translateY(${atas}px)` }} role="row" aria-rowindex={no}>
+    <div className={editor ? 'brs edit' : 'brs'} style={{ transform: `translateY(${atas}px)` }} role="row" aria-rowindex={no}>
       <div className={'nob' + (c1 >= 0 ? ' pil' : '')} data-nob={r}>{no}</div>
       {KOLOM.map((k, c) => {
         const v = nilaiKolom(b, c), dalam = c >= c1 && c <= c2;
-        let kl = `sel k${k.huruf} j-${k.jenis}`;
+        const diisi = DIISI.has(k.huruf) || (k.huruf === 'H' && (b ? b.stok_awal !== null || b.h_auto === null : r === 0)); // stok awal pertama harus diketik
+        let kl = `sel k${k.huruf} j-${k.jenis}${diisi ? '' : ' oto'}`;
         if (dalam) {
           kl += ' dlm';
           if (tepiAtas) kl += ' ta'; if (tepiBawah) kl += ' tb'; if (c === c1) kl += ' ti'; if (c === c2) kl += ' tn';
@@ -49,6 +58,8 @@ const BarisGrid = memo(function BarisGrid({ b, r, no, atas, c1, c2, aktif, tepiA
         if (b?.terisi) {
           if (k.huruf === 'H' && b.stok_awal !== null) { kl += ' manual'; judul = 'Stok awal diketik manual. Hapus isinya agar kembali mengikuti Stok Akhir baris atas.'; }
           if (k.huruf === 'S' && b.sisa_lama === null && b.utang && b.utang.sisa !== 0) { kl += ' ingat'; judul = `${b.nama} masih punya sisa ${format(b.utang.sisa, 'rp')} dari nota ${tgl(b.utang.tanggal)}`; }
+          const d = k.key === 'transfer' || k.key === 'giro' ? statusDana(sheet, b, k.key) : null;
+          if (d) { kl += ' dana-' + d.s; judul = ketDana(d); }
           if (k.huruf === 'E' && !b.tanggal) { kl += ' salah'; judul = 'Tanggal kosong: baris ini tidak masuk laporan per tanggal.'; }
         }
         if (k.huruf === 'G' && cocok) kl += cocokIni ? ' cocok ini' : ' cocok';
@@ -59,6 +70,7 @@ const BarisGrid = memo(function BarisGrid({ b, r, no, atas, c1, c2, aktif, tepiA
           </div>
         );
       })}
+      <div className="aksi">{b?.terisi && <><button tabIndex={-1} title="Cetak kuitansi" aria-label={`Cetak kuitansi ${b.nama ?? ''}`} onClick={() => aksi('cetak', b.id)}><Printer size={16} /></button>{ubah && <button tabIndex={-1} className="hps" title="Hapus baris" aria-label={`Hapus baris ${b.nama ?? ''}`} onClick={() => aksi('hapus', b.id)}><Trash2 size={16} /></button>}</>}</div>
     </div>
   );
 });
@@ -101,8 +113,8 @@ function MenuKolom({ c, data, nilai, x, y, tutup, urut, pakai }: { c: number; da
           <div className="baristombol"><button className="tautan" onClick={() => setPilih(new Set(daftar.map((d) => d[0])))}>Pilih semua</button><button className="tautan" onClick={() => setPilih(new Set())}>Kosongkan</button></div>
           <div className="centang">{tampak.slice(0, 300).map(([id, d]) => <label key={id}><input type="checkbox" checked={pilih.has(id)} onChange={() => setPilih((s) => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; })} /> <span>{d.t}</span> <small>{d.n}</small></label>)}</div>
         </> : <div className="rentang">
-          <label>{k.jenis === 'tanggal' ? 'Dari' : 'Minimal'}<input type={k.jenis === 'tanggal' ? 'date' : 'text'} inputMode="decimal" value={a} onChange={(e) => setA(e.target.value)} /></label>
-          <label>{k.jenis === 'tanggal' ? 'Sampai' : 'Maksimal'}<input type={k.jenis === 'tanggal' ? 'date' : 'text'} inputMode="decimal" value={z} onChange={(e) => setZ(e.target.value)} /></label>
+          <label>{k.jenis === 'tanggal' ? <>Dari<Tanggal label="Dari" nilai={a} maks={z || undefined} ubah={setA} /></> : <>Minimal<input inputMode="decimal" value={a} onChange={(e) => setA(e.target.value)} /></>}</label>
+          <label>{k.jenis === 'tanggal' ? <>Sampai<Tanggal label="Sampai" nilai={z} min={a || undefined} ubah={setZ} /></> : <>Maksimal<input inputMode="decimal" value={z} onChange={(e) => setZ(e.target.value)} /></>}</label>
         </div>}
         <div className="kaki"><button className="polos" onClick={() => pakai(null)}>Hapus filter</button><button className="utama" onClick={simpan}>Terapkan</button></div>
       </div>
@@ -124,8 +136,10 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   const [menu, setMenu] = useState<{ c: number; x: number; y: number } | null>(null);
   const [konteks, setKonteks] = useState<{ x: number; y: number } | null>(null);
   const [saran, setSaran] = useState(-1);
+  const [kuitansi, setKuitansi] = useState<Hitung[] | null>(null), [akanHapus, setAkanHapus] = useState<Hitung | null>(null);
+  const [kal, setKal] = useState<{ x: number; y: number; atas: number } | null>(null), bukaKal = useRef(0);
   const pil = useRef(pilih), ed = useRef(edit), idAktif = useRef<string | null>(null), kolTab = useRef<number | null>(null);
-  const setEdit = (e: Edit | null) => { ed.current = e; setEditMentah(e); setSaran(-1); };
+  const setEdit = (e: Edit | null) => { ed.current = e; setEditMentah(e); setSaran(-1); if (!e) setKal(null); };
 
   // Lebar kolom tersimpan per pengguna
   const kunciLebar = `aj:lebar:${g.p.id}`;
@@ -161,10 +175,11 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     if (y - e.scrollTop < atas) e.scrollTop = r === 0 ? 0 : y - atas;
     else if (y + T > e.scrollTop + e.clientHeight - 2) e.scrollTop = y + T - e.clientHeight + 2;
     const lengket = innerWidth < 720 ? [KG] : [KF, KG];
-    if (beku && lengket.includes(c)) { if (kiri[c + 1] > e.scrollLeft + e.clientWidth) e.scrollLeft = kiri[c + 1] - e.clientWidth + 2; return; }
+    const lebarLihat = e.clientWidth - (innerWidth < 720 ? 0 : W_AKSI); // kolom Aksi menempel di kanan
+    if (beku && lengket.includes(c)) { if (kiri[c + 1] > e.scrollLeft + lebarLihat) e.scrollLeft = kiri[c + 1] - lebarLihat + 2; return; }
     const tutup = nobW + (beku && c > KG ? lengket.reduce((s, k) => s + w[k], 0) : 0);
     if (kiri[c] - e.scrollLeft < tutup) e.scrollLeft = c === 0 ? 0 : kiri[c] - tutup;
-    else if (kiri[c + 1] > e.scrollLeft + e.clientWidth - 2) e.scrollLeft = kiri[c + 1] - e.clientWidth + 2;
+    else if (kiri[c + 1] > e.scrollLeft + lebarLihat - 2) e.scrollLeft = kiri[c + 1] - lebarLihat + 2;
   };
   const setPilih = (p: Pilih, lihatkan: 'aktif' | 'ujung' | false = 'aktif') => {
     p = pasPilih(p);
@@ -174,7 +189,10 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   };
   const ke = (r: number, c: number) => setPilih({ r, c, r2: r, c2: c });
   const bolehIsi = (c: number) => bisaUbah && !!KOLOM[c].field && (KOLOM[c].field !== 'md' || admin);
-  const alasan = (c: number, r: number) => !bisaUbah ? 'Akun ini hanya bisa melihat data.' : KOLOM[c].field === 'md' ? 'Md (modal per Kg) hanya bisa diubah admin.'
+  /** Transfer dan cek/giro yang sudah disetujui pusat terkunci bagi cabang. */
+  const terkunci = (r: number, c: number) => { const f = KOLOM[c].field, b = di(r); return !admin && !!b && (f === 'transfer' || f === 'giro') && statusDana(sheet, b, f)?.s === 'setuju'; };
+  const bolehSel = (r: number, c: number) => bolehIsi(c) && !terkunci(r, c);
+  const alasan = (c: number, r: number) => terkunci(r, c) ? 'Dana ini sudah disetujui pusat. Hubungi admin pusat bila perlu diubah.' : !bisaUbah ? 'Akun ini hanya bisa melihat data.' : KOLOM[c].field === 'md' ? 'Md (modal per Kg) hanya bisa diubah admin.'
     : KOLOM[c].huruf === 'F' ? 'Nomor urut terisi otomatis.' : KOLOM[c].huruf === 'D' ? 'Hari terisi otomatis dari Tanggal.' : `${KOLOM[c].judul} dihitung otomatis: ${KOLOM[c].rumus?.(idx(r) + BARIS_AWAL) ?? ''}`;
 
   /** Tulis banyak sel sekaligus sebagai satu langkah undo. */
@@ -227,11 +245,11 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   // ---------- Mode edit ----------
   const mulaiEdit = (cara: Edit['cara'], teks?: string, bar = false) => {
     const { r, c } = pil.current;
-    if (!bolehIsi(c)) { pesan(alasan(c, r)); return; }
+    if (!bolehSel(r, c)) { pesan(alasan(c, r)); return; }
     const b = di(r), f = KOLOM[c].field!;
     setPilih({ r, c, r2: r, c2: c });
     flushSync(() => setEdit({ cara, bar, id: b?.id ?? null, teks: teks ?? mentah(b ? (f === 'stok_awal' ? b.h : (b[f] as Nilai)) : null, KOLOM[c].jenis) }));
-    if (!bar) { const i = akar.current?.querySelector<HTMLInputElement>('.editor'); i?.focus({ preventScroll: true }); i?.setSelectionRange(i.value.length, i.value.length); }
+    if (!bar) { const i = akar.current?.querySelector<HTMLInputElement>('.editor'); i?.focus({ preventScroll: true }); i?.setSelectionRange(i.value.length, i.value.length); if (i && cara === 'ubah' && KOLOM[c].jenis === 'tanggal') { const z = i.getBoundingClientRect(); bukaKal.current = performance.now(); setKal({ x: z.left, y: z.bottom, atas: z.top }); } }
   };
   const fokus = () => akar.current?.focus({ preventScroll: true });
   /** true = tersimpan, false = isian tidak bisa dibaca dan mode edit dipertahankan */
@@ -287,7 +305,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     let kunci = '';
     for (let c = q.c1; c <= q.c2; c++) {
       if (!bolehIsi(c)) { kunci ||= alasan(c, q.r1); continue; }
-      for (const r of barisPilihan()) if (di(r)) u.push({ r, f: KOLOM[c].field!, v: null });
+      for (const r of barisPilihan()) if (di(r)) { if (bolehSel(r, c)) u.push({ r, f: KOLOM[c].field!, v: null }); else kunci ||= alasan(c, r); }
     }
     if (u.length) tulis(u); else if (kunci) pesan(kunci);
   };
@@ -315,7 +333,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     m.forEach((b, i) => b.forEach((t, j) => {
       const c = q.c1 + j, r = q.r1 + i;
       if (c > 19 || (lihat && r >= total)) { if (t.trim()) potong = true; return; }
-      if (!bolehIsi(c)) return;
+      if (!bolehSel(r, c)) return;
       const v = baca(t, KOLOM[c]);
       if (v === undefined) { gagal++; return; }
       if (v === null && !di(r)) return;
@@ -354,6 +372,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     if (!bisaUbah) return pesan(alasan(0, 0));
     const rows = barisPilihan().map(di).filter((b): b is Hitung => !!b);
     if (!rows.length) return pesan('Tidak ada data di baris yang dipilih.');
+    if (!admin && rows.some((b) => danaDisetujui(sheet, b))) return pesan('Ada baris dengan dana yang sudah disetujui pusat, jadi tidak bisa dihapus. Hubungi admin pusat.');
     const n = rows.filter((b) => b.terisi).length;
     idAktif.current = null;
     g.ubah(sheet, rows.map((b) => ({ baris: b.id, hapus: true })), rows.map((b) => ({ baris: b.id, hapus: false })));
@@ -361,6 +380,29 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     setPilih({ r: q.r1, c: q.c1, r2: q.r1, c2: q.c1 }, false);
     if (n) pesan(`${n} baris dihapus. Tekan Ctrl+Z untuk mengembalikan.`);
   };
+  const cetakKuitansi = (rows: Hitung[]) => {
+    const a = rows.filter(bisaKuitansi);
+    if (!a.length) return pesan('Lengkapi Nama, Isi, Jrg, dan Harga dulu sebelum mencetak kuitansi.');
+    if (a.length > 300) return pesan('Pilih maksimal 300 baris sekali cetak.');
+    setKuitansi(a);
+  };
+  const hapusSatu = (b: Hitung) => {
+    setAkanHapus(null);
+    if (!x.kini.has(b.id) || x.kini.get(b.id)!.hapus) return;
+    g.ubah(sheet, [{ baris: b.id, hapus: true }], [{ baris: b.id, hapus: false }]);
+    pesan('Baris dihapus. Tekan Undo (Ctrl+Z) untuk mengembalikan.');
+  };
+  const jalankanAksi = (j: 'cetak' | 'hapus', id: string) => {
+    if (ed.current && !selesai()) return;
+    const b = x.data.find((r) => r.id === id); if (!b) return;
+    if (j === 'cetak') {
+      const p = kotak(pil.current), blok = barisPilihan().map(di).filter((r): r is Hitung => !!r);
+      cetakKuitansi(p.r1 !== p.r2 && blok.some((r) => r.id === id) ? blok : [b]);
+    } else if (!admin && danaDisetujui(sheet, b)) pesan('Baris ini berisi dana yang sudah disetujui pusat, jadi tidak bisa dihapus. Hubungi admin pusat.');
+    else setAkanHapus(b);
+  };
+  const refAksi = useRef(jalankanAksi); refAksi.current = jalankanAksi;
+  const aksi = useCallback((j: 'cetak' | 'hapus', id: string) => refAksi.current(j, id), []);
   const terapkanTampilan = (t: Tampilan) => {
     setTampilan(t); setMenu(null);
     const aktif = Object.keys(t.saring).length || t.urut;
@@ -392,7 +434,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   const salinPapan = async (hapus: boolean) => { try { await navigator.clipboard.writeText(teksPilihan()); if (hapus) kosongkan(); } catch { pesan('Gunakan Ctrl+C untuk menyalin.'); } };
 
   // ---------- Pencarian ----------
-  const cocok = useMemo(() => { const q = kunciNama(cari); if (!q) return [] as number[]; const a: number[] = []; for (let r = 0; r < (lihat ? lihat.length : data.length); r++) { const n = di(r)?.nama; if (n && kunciNama(n).includes(q)) a.push(r); } return a; }, [cari, data, lihat, di]);
+  const cocok = useMemo(() => { const q = kunciNama(cari); if (!q) return [] as number[]; const a: number[] = []; for (let r = 0; r < (lihat ? lihat.length : data.length); r++) { const b = di(r), n = b?.nama; if (n && (kunciNama(n).includes(q) || (q.startsWith('aj-') && nomorKuitansi(sheet, b).toLowerCase().includes(q)))) a.push(r); } return a; }, [cari, data, lihat, di]);
   const setCocok = useMemo(() => new Set(cocok), [cocok]);
   useEffect(() => { if (cari && cocok.length) { const n = cocok.find((r) => r >= pil.current.r) ?? cocok[0]; ke(n, KG); onCari({ ada: cocok.length, ke: cocok.indexOf(n) + 1 }); } else onCari({ ada: cocok.length, ke: 0 }); }, [cari]);
   const cariLagi = (arah: 1 | -1) => { if (!cocok.length) return; const r = pil.current.r; const n = arah > 0 ? cocok.find((i) => i > r) ?? cocok[0] : [...cocok].reverse().find((i) => i < r) ?? cocok[cocok.length - 1]; ke(n, KG); onCari({ ada: cocok.length, ke: cocok.indexOf(n) + 1 }); };
@@ -454,7 +496,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
       else if (h === 'd') {
         ya();
         const q = kotak(p), u: { r: number; f: Field; v: Nilai }[] = [], asal = q.r1 === q.r2 ? q.r1 - 1 : q.r1;
-        if (asal >= 0) for (let c = q.c1; c <= q.c2; c++) if (bolehIsi(c)) for (let r = asal + 1; r <= q.r2; r++) u.push({ r, f: KOLOM[c].field!, v: (di(asal)?.[KOLOM[c].field!] as Nilai) ?? null });
+        if (asal >= 0) for (let c = q.c1; c <= q.c2; c++) if (bolehIsi(c)) for (let r = asal + 1; r <= q.r2; r++) if (bolehSel(r, c)) u.push({ r, f: KOLOM[c].field!, v: (di(asal)?.[KOLOM[c].field!] as Nilai) ?? null });
         tulis(u);
       }
     } else if (k.length === 1 && !e.altKey) { ya(); mulaiEdit('ketik', k === ' ' ? '' : k); }
@@ -480,7 +522,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   };
   const tekan = (e: React.PointerEvent) => {
     jenisTunjuk.current = e.pointerType;
-    if (e.pointerType !== 'mouse' || (e.target as HTMLElement).closest('.editor,.saran,.tarik,.pilahan')) return;
+    if (e.pointerType !== 'mouse' || (e.target as HTMLElement).closest('.editor,.saran,.tarik,.pilahan,.aksi')) return;
     const s = sasaran(e.target); if (!s) return;
     if (ed.current && !selesai()) { e.preventDefault(); return; }
     kolTab.current = null;
@@ -506,7 +548,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
     if (r !== p.r2 || c !== p.c2) setPilih({ ...p, r2: r, c2: c }, false);
   };
   const ketuk = (e: React.MouseEvent) => {
-    if (jenisTunjuk.current === 'mouse' || (e.target as HTMLElement).closest('.editor,.saran,.pilahan')) return;
+    if (jenisTunjuk.current === 'mouse' || (e.target as HTMLElement).closest('.editor,.saran,.pilahan,.aksi')) return;
     const s = sasaran(e.target); if (!s) return;
     if (ed.current && !selesai()) return;
     if (s.nob !== undefined) { fokus(); setPilih({ r: s.nob, c: 0, r2: s.nob, c2: 19 }, false); return; }
@@ -544,8 +586,8 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   const gaya = { '--t': `${T}px`, '--z': zoom, '--nob': `${nobW}px`, '--lf': `${nobW}px`, '--lg': `${nobW + w[KF]}px`, ...Object.fromEntries(w.map((l, i) => [`--w${KOLOM[i].huruf}`, `${l}px`])) } as CSSProperties;
   const ketikan = (t: string, bar?: boolean) => { const e = ed.current; if (e) setEdit({ ...e, teks: t, bar: bar ?? e.bar }); };
   const editor = edit && !edit.bar ? <>
-    <input className="editor" value={edit.teks} onChange={(e) => ketikan(e.target.value)} onKeyDown={saatEdit} inputMode={k.jenis === 'teks' ? 'text' : k.jenis === 'tanggal' ? 'text' : 'decimal'} enterKeyHint="next" autoComplete="off" autoCapitalize="words" spellCheck={false} aria-label={`${k.judul} baris ${nBaris}`} />
-    {saranNama.length > 0 && <div className="saran" role="listbox">{saranNama.map((n, i) => <button key={n} role="option" aria-selected={i === saran} className={i === saran ? 'on' : ''} onPointerDown={(e) => { e.preventDefault(); if (selesai(n)) { fokus(); tab(false); } }}>{n}</button>)}</div>}
+    <input className="editor" value={edit.teks} onChange={(e) => { setKal(null); ketikan(e.target.value); }} onKeyDown={saatEdit} inputMode={k.jenis === 'teks' ? 'text' : k.jenis === 'tanggal' ? 'text' : 'decimal'} enterKeyHint="next" autoComplete="off" autoCapitalize="words" spellCheck={false} aria-label={`${k.judul} baris ${nBaris}`} />
+    {saranNama.length > 0 && <div className={'saran' + (T_HURUF + T_KOP + T_JUDUL + (pilih.r + 1) * T - (akar.current?.scrollTop ?? 0) + 180 > gulir.tinggi && pilih.r > 5 ? ' naik' : '')} role="listbox">{saranNama.map((n, i) => <button key={n} role="option" aria-selected={i === saran} className={i === saran ? 'on' : ''} onPointerDown={(e) => { e.preventDefault(); if (selesai(n)) { fokus(); tab(false); } }}>{n}</button>)}</div>}
   </> : edit ? <span className="editor bayang">{edit.teks}</span> : null;
 
   const jumlah = useMemo(() => {
@@ -557,13 +599,15 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
   const isiBar = b ? (k.field === 'stok_awal' ? (b.stok_awal === null ? (b.terisi && b.h !== null ? k.rumus!(nBaris) : '') : mentah(b.stok_awal, k.jenis)) : k.field ? mentah(b[k.field] as Nilai, k.jenis) : b.terisi || (k.huruf === 'D' && b.tanggal) ? k.rumus?.(nBaris) ?? mentah(nilaiKolom(b, pilih.c), k.jenis) : '') : '';
   const ingat = k.huruf === 'S' && b?.terisi && b.sisa_lama === null && b.utang && b.utang.sisa !== 0 ? b.utang : null;
 
+  const dana = b && (k.key === 'transfer' || k.key === 'giro') ? statusDana(sheet, b, k.key) : null;
+
   return (
     <div className="lembar">
       <div className="barrumus">
         <span className="alamat">{q.r1 !== q.r2 || q.c1 !== q.c2 ? `${KOLOM[q.c1].huruf}${q.r1 + BARIS_AWAL}:${KOLOM[q.c2].huruf}${q.r2 + BARIS_AWAL}` : `${k.huruf}${nBaris}`}</span>
         <span className="fx">fx</span>
-        <input className="isirumus" aria-label="Isi sel" value={edit ? edit.teks : isiBar} readOnly={!bolehIsi(pilih.c)} spellCheck={false} autoComplete="off" inputMode={k.jenis === 'teks' || k.jenis === 'tanggal' ? 'text' : 'decimal'} enterKeyHint="next"
-          onFocus={() => { if (!ed.current && bolehIsi(pil.current.c)) mulaiEdit('ubah', undefined, true); else if (ed.current) setEdit({ ...ed.current, bar: true }); }}
+        <input className="isirumus" aria-label="Isi sel" value={edit ? edit.teks : isiBar} readOnly={!bolehSel(pilih.r, pilih.c)} spellCheck={false} autoComplete="off" inputMode={k.jenis === 'teks' || k.jenis === 'tanggal' ? 'text' : 'decimal'} enterKeyHint="next"
+          onFocus={() => { if (!ed.current && bolehSel(pil.current.r, pil.current.c)) mulaiEdit('ubah', undefined, true); else if (ed.current) setEdit({ ...ed.current, bar: true }); }}
           onChange={(e) => ketikan(e.target.value, true)} onKeyDown={saatEdit}
           onBlur={() => { if (ed.current?.bar) setTimeout(() => { if (ed.current?.bar && document.activeElement?.className !== 'isirumus' && !selesai()) setEdit(null); }, 0); }} />
         {edit && <span className="aksiedit">
@@ -571,33 +615,37 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
           <button title="Simpan" aria-label="Simpan" onPointerDown={(e) => { e.preventDefault(); if (selesai()) { fokus(); } }}><Check size={18} /></button>
           <button className="lanjut" title="Simpan dan lanjut ke kolom berikutnya" aria-label="Lanjut" onPointerDown={(e) => { e.preventDefault(); if (selesai()) { let c = pil.current.c + 1; while (c < 20 && !bolehIsi(c)) c++; fokus(); if (c < 20) { ke(pil.current.r, c); mulaiEdit('ubah'); } else ke(pil.current.r + 1, KG); } }}><ArrowRight size={18} /></button>
         </span>}
+        {!edit && dana && <span className={'cipdana ' + dana.s}>{ketDana(dana)}</span>}
         {!edit && ingat && bisaUbah && <button className="pakai" onClick={() => { tulis([{ r: pil.current.r, f: 'sisa_lama', v: ingat.sisa }]); fokus(); }}>Pakai sisa nota {tgl(ingat.tanggal)}: {format(ingat.sisa, 'rp')}</button>}
       </div>
       {adaTampilan && <div className="infofilter"><Filter size={14} /> Menampilkan {lihat!.length} dari {data.filter((d) => d.terisi).length} baris. Urutan asli dan stok tidak berubah.<button onClick={() => terapkanTampilan(KOSONG)}>Hapus filter & urutan</button></div>}
       <div className={'grid' + (beku ? ' beku' : '')} ref={akar} tabIndex={0} role="grid" aria-label={`Lembar ${namaSheet(sheet)}`} aria-rowcount={total + 3} aria-colcount={20} style={gaya}
-        onScroll={(e) => { const y = e.currentTarget.scrollTop; if (Math.abs(y - gulir.atas) >= T || y === 0) setGulir((s) => ({ ...s, atas: y })); }}
+        onScroll={(e) => { if (kal && performance.now() - bukaKal.current > 250) setKal(null); // geseran karena sel dibuat terlihat tidak menutup kalender
+          const y = e.currentTarget.scrollTop; if (Math.abs(y - gulir.atas) >= T || y === 0) setGulir((s) => ({ ...s, atas: y })); }}
         onKeyDown={saatTombol} onPointerDown={tekan} onPointerMove={lintas} onPointerUp={() => { seret.current = null; }} onClick={ketuk}
         onDoubleClick={(e) => { const s = sasaran(e.target); if (s?.r !== undefined && jenisTunjuk.current === 'mouse' && !ed.current) mulaiEdit('ubah'); }}
         onContextMenu={(e) => { if ((e.target as HTMLElement).closest('.editor')) return; e.preventDefault(); if (sasaran(e.target)) setKonteks({ x: e.clientX, y: e.clientY }); }}
         onBlur={(e) => { if (ed.current && !ed.current.bar && !e.currentTarget.contains(e.relatedTarget) && !(e.relatedTarget as HTMLElement | null)?.classList?.contains('isirumus')) { if (document.hasFocus() && !selesai()) setEdit(null); } }}>
-        <div className="isi" style={{ width: kiri[20], height: T_HURUF + T_KOP + T_JUDUL + total * T }}>
+        <div className="isi" style={{ width: kiri[20] + W_AKSI, height: T_HURUF + T_KOP + T_JUDUL + total * T }}>
           <div className="huruf" style={{ height: T_HURUF }}>
             <div className="nob pojok" />
             {KOLOM.map((c, i) => <div key={i} data-kol={i} className={`hrf k${c.huruf}` + (i >= q.c1 && i <= q.c2 ? ' pil' : '')}>{c.huruf}<span className="tarik" onPointerDown={tarikLebar(i)} onDoubleClick={(e) => { e.stopPropagation(); const a = lebar.map((l, j) => (j === i ? KOLOM[i].lebar : l)); setLebar(a); localStorage.setItem(kunciLebar, JSON.stringify(a)); }} /></div>)}
+            <div className="hrf aksi" />
           </div>
           <div className="kop" style={{ height: T_KOP }}>
             <div className="nob ganda"><span>1</span><span>2</span></div>
-            <div className="kopisi"><img src="/mark.png" alt="" height={38} /><img src="/wordmark.png" alt="ANUGRAH JAYA 22" height={18} /><span className="garis" /><div><b>Laporan Penjualan {namaSheet(sheet)}</b><small>Distributor Minyak Kelapa</small></div></div>
+            <div className="kopisi"><img src="/mark.png" alt="" height={38} /><img src="/wordmark.png" alt="ANUGRAH JAYA 22" height={18} /><span className="garis" /><div><b>Laporan Penjualan {namaSheet(sheet)}</b><small>Distributor Minyak Kelapa</small></div><div className="petunjuk"><span><i className="isi1" /> Diisi</span><span><i className="oto1" /> Otomatis</span></div></div>
           </div>
           <div className="judul" style={{ height: T_JUDUL, top: T_HURUF }}>
             <div className="nob">3</div>
-            {KOLOM.map((c, i) => <div key={i} className={`jdl k${c.huruf}`} title={c.ket ?? (c.rumus ? `Otomatis: ${c.rumus(4)}` : undefined)}><span>{c.judul}</span>
+            {KOLOM.map((c, i) => <div key={i} className={`jdl k${c.huruf}${DIISI.has(c.huruf) ? '' : ' oto'}`} title={c.ket ?? (c.rumus ? `Otomatis: ${c.rumus(4)}` : undefined)}><span>{c.judul}</span>
               <button className={'pilahan' + (tampilan.saring[i] || tampilan.urut?.k === i ? ' on' : '')} aria-label={`Urutkan atau filter ${c.judul}`} onClick={(e) => { if (ed.current && !selesai()) return; const z = e.currentTarget.getBoundingClientRect(); setMenu({ c: i, x: z.left - 100, y: z.bottom + 4 }); }}>{tampilan.saring[i] ? <Filter size={12} /> : tampilan.urut?.k === i ? (tampilan.urut.naik ? <ArrowDownAZ size={13} /> : <ArrowUpAZ size={13} />) : <ChevronDown size={13} />}</button></div>)}
+            <div className="jdl aksi">Aksi</div>
           </div>
           <div className="badan">
             {barisTampil.map((r) => {
               const ada = r >= q.r1 && r <= q.r2, ini = r === pilih.r;
-              return <BarisGrid key={r} b={di(r)} r={r} no={idx(r) + BARIS_AWAL} atas={r * T} c1={ada ? q.c1 : -1} c2={ada ? q.c2 : -2} aktif={ini ? pilih.c : -1} tepiAtas={r === q.r1} tepiBawah={r === q.r2} cocok={setCocok.has(r)} cocokIni={ini} admin={admin} editor={ini ? editor : null} />;
+              return <BarisGrid key={r} b={di(r)} r={r} no={idx(r) + BARIS_AWAL} atas={r * T} c1={ada ? q.c1 : -1} c2={ada ? q.c2 : -2} aktif={ini ? pilih.c : -1} tepiAtas={r === q.r1} tepiBawah={r === q.r2} cocok={setCocok.has(r)} cocokIni={ini} admin={admin} sheet={sheet} ubah={bisaUbah} aksi={aksi} editor={ini ? editor : null} />;
             })}
           </div>
         </div>
@@ -605,6 +653,9 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
       </div>
       <div className="infosel" aria-live="polite">{jumlah.n > 0 ? <><span>Jumlah: <b>{format(jumlah.s, jumlah.uang ? 'rp' : 'angka')}</b></span><span className="hp0">Rata-rata: <b>{format(Math.round((jumlah.s / jumlah.n) * 100) / 100, jumlah.uang ? 'rp' : 'angka')}</b></span><span className="hp0">Banyak: <b>{jumlah.isi}</b></span></> : <span className="hp0">{data.filter((d) => d.terisi).length} transaksi</span>}</div>
 
+      {kal && edit && k.jenis === 'tanggal' && <Kalender {...kal} nilai={b?.tanggal ?? ''} pilih={(t) => { if (selesai(tgl(t))) { fokus(); tab(false); } }} />}
+      {kuitansi && <PanelKuitansi rows={kuitansi} sheet={sheet} tutup={() => { setKuitansi(null); fokus(); }} />}
+      {akanHapus && <Dialog judul="Hapus baris ini?" lebar={420} tutup={() => { setAkanHapus(null); fokus(); }}><p><b>{akanHapus.nama ?? '(tanpa nama)'}</b>{akanHapus.tanggal ? `, ${tgl(akanHapus.tanggal)}` : ''}{akanHapus.jual !== null ? `, ${format(akanHapus.jual, 'rp')}` : ''}</p><p className="catatan">Stok dan rekap akan dihitung ulang. Baris masih bisa dikembalikan lewat Undo atau Riwayat.</p><div className="kaki"><button className="polos" onClick={() => { setAkanHapus(null); fokus(); }}>Batal</button><button className="utama merah" autoFocus onClick={() => { hapusSatu(akanHapus); fokus(); }}>Hapus baris</button></div></Dialog>}
       {menu && <MenuKolom {...menu} data={data} nilai={tampilan.saring[menu.c]} tutup={() => { setMenu(null); fokus(); }} urut={(naik) => terapkanTampilan({ ...tampilan, urut: { k: menu.c, naik } })}
         pakai={(s) => { const f = { ...tampilan.saring }; if (s) f[menu.c] = s; else delete f[menu.c]; terapkanTampilan({ ...tampilan, saring: f }); }} />}
       {konteks && <><div className="tirai" onPointerDown={() => setKonteks(null)} onContextMenu={(e) => { e.preventDefault(); setKonteks(null); }} />
@@ -616,6 +667,7 @@ export function Lembar({ g, sheet, zoom, beku, lewati, cari, ref, pesan, onCari,
             <button onClick={() => { sisip('bawah'); fokus(); }}>Sisipkan {q.r2 - q.r1 + 1} baris di bawah</button>
             <button onClick={() => { hapusBaris(); fokus(); }}>Hapus {q.r2 - q.r1 + 1} baris</button>
             <button onClick={() => { kosongkan(); fokus(); }}>Kosongkan isi sel<kbd>Del</kbd></button></>}
+          {b?.terisi && <><hr /><button onClick={() => cetakKuitansi(barisPilihan().map(di).filter((r): r is Hitung => !!r))}>Cetak kuitansi</button></>}
           {b && <><hr /><button onClick={() => riwayatBaris(b.id)}>Riwayat baris ini</button></>}
         </div></>}
     </div>

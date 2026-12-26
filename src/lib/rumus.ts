@@ -30,6 +30,9 @@ export interface Baris {
   transfer: number | null;
   giro: number | null;
   sisa_lama: number | null;
+  // Persetujuan dana masuk. Berlaku hanya untuk nominal yang dicek (*_nilai), jadi gugur bila nominal diubah.
+  tf_nilai?: number | null; tf_status?: 'setuju' | 'tolak' | null; tf_oleh?: string | null; tf_waktu?: string | null; tf_catatan?: string | null;
+  gr_nilai?: number | null; gr_status?: 'setuju' | 'tolak' | null; gr_oleh?: string | null; gr_waktu?: string | null; gr_catatan?: string | null;
   hapus: boolean;
   dibuat: string; // YYYY-MM-DD (WIB)
   rev: number;
@@ -138,9 +141,25 @@ export function hitung(baris: Baris[]): Hitung[] {
   });
 }
 
+/** Rekening dipegang pusat, jadi transfer dan cek/giro cabang harus disetujui admin pusat. */
+export const PUSAT: SheetId = 'bandung';
+export type JenisDana = 'transfer' | 'giro';
+export const NAMA_DANA: Record<JenisDana, string> = { transfer: 'Transfert', giro: 'Cek/Giro' };
+export interface StatusDana { s: 'menunggu' | 'setuju' | 'tolak'; oleh: string | null; waktu: string | null; catatan: string | null }
+export const KOLOM_DANA = ['nilai', 'status', 'oleh', 'waktu', 'catatan'].flatMap((k) => ['tf_' + k, 'gr_' + k]);
+export function statusDana(sheet: string, b: Partial<Baris>, jenis: JenisDana): StatusDana | null {
+  if (sheet === PUSAT || !b[jenis]) return null;
+  const a = jenis === 'transfer' ? 'tf' : 'gr';
+  const s = b[`${a}_status`];
+  if (!s || b[`${a}_nilai`] !== b[jenis]) return { s: 'menunggu', oleh: null, waktu: null, catatan: null };
+  return { s, oleh: b[`${a}_oleh`] ?? null, waktu: b[`${a}_waktu`] ?? null, catatan: b[`${a}_catatan`] ?? null };
+}
+export const danaDisetujui = (sheet: string, b: Partial<Baris>) => statusDana(sheet, b, 'transfer')?.s === 'setuju' || statusDana(sheet, b, 'giro')?.s === 'setuju';
+
 export interface Rekap {
   transaksi: number; jual: number; kg: number; cash: number; transfer: number; giro: number;
   piutang: number; fee: number; stok: number | null;
+  tunggu: number; // transfer + cek/giro cabang yang belum disetujui pusat (termasuk yang ditolak)
 }
 export interface Piutang { sheet: string; nama: string; sisa: number; tanggal: string | null }
 
@@ -149,7 +168,7 @@ export const dalamRentang = (t: string | null, dari?: string | null, sampai?: st
 
 /** Omzet dijumlah dalam rentang; piutang dan stok adalah posisi pada akhir rentang. */
 export function rekap(sheet: string, data: Hitung[], dari?: string | null, sampai?: string | null) {
-  const r: Rekap = { transaksi: 0, jual: 0, kg: 0, cash: 0, transfer: 0, giro: 0, piutang: 0, fee: 0, stok: null };
+  const r: Rekap = { transaksi: 0, jual: 0, kg: 0, cash: 0, transfer: 0, giro: 0, piutang: 0, fee: 0, stok: null, tunggu: 0 };
   const p = new Map<string, Piutang>();
   for (const b of data) {
     if (!b.terisi) continue;
@@ -163,17 +182,18 @@ export function rekap(sheet: string, data: Hitung[], dari?: string | null, sampa
     r.transaksi++;
     r.jual += b.jual ?? 0; r.kg += b.kg ?? 0; r.fee += b.ttl_fee ?? 0;
     r.cash += b.cash ?? 0; r.transfer += b.transfer ?? 0; r.giro += b.giro ?? 0;
+    for (const j of ['transfer', 'giro'] as const) { const d = statusDana(sheet, b, j); if (d && d.s !== 'setuju') r.tunggu += b[j] ?? 0; }
   }
-  for (const k of ['jual', 'kg', 'fee', 'cash', 'transfer', 'giro'] as const) r[k] = bulat(r[k]);
+  for (const k of ['jual', 'kg', 'fee', 'cash', 'transfer', 'giro', 'tunggu'] as const) r[k] = bulat(r[k]);
   const piutang = [...p.values()].filter((x) => x.sisa !== 0).sort((a, b) => b.sisa - a.sisa);
   r.piutang = bulat(piutang.reduce((s, x) => s + x.sisa, 0));
   return { rekap: r, piutang };
 }
 
 export function gabung(semua: Rekap[]): Rekap {
-  const g: Rekap = { transaksi: 0, jual: 0, kg: 0, cash: 0, transfer: 0, giro: 0, piutang: 0, fee: 0, stok: null };
+  const g: Rekap = { transaksi: 0, jual: 0, kg: 0, cash: 0, transfer: 0, giro: 0, piutang: 0, fee: 0, stok: null, tunggu: 0 };
   for (const r of semua) {
-    for (const k of ['transaksi', 'jual', 'kg', 'cash', 'transfer', 'giro', 'piutang', 'fee'] as const) g[k] = bulat(g[k] + r[k]);
+    for (const k of ['transaksi', 'jual', 'kg', 'cash', 'transfer', 'giro', 'piutang', 'fee', 'tunggu'] as const) g[k] = bulat(g[k] + r[k]);
     if (r.stok !== null) g.stok = bulat((g.stok ?? 0) + r.stok);
   }
   return g;
@@ -226,6 +246,7 @@ export const LABEL_REKAP: { key: keyof Rekap; label: string; jenis: Jenis }[] = 
   { key: 'piutang', label: 'Total piutang', jenis: 'rp' },
   { key: 'fee', label: 'Total fee', jenis: 'rp' },
   { key: 'stok', label: 'Stok akhir (Kg)', jenis: 'desimal' },
+  { key: 'tunggu', label: 'Transfer/giro belum disetujui', jenis: 'rp' },
 ];
 
 // ---------- Format ----------

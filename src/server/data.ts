@@ -2,9 +2,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import type { PoolClient, Pool } from 'pg';
 import { db, transaksi } from './db';
 import { Galat, type Pengguna } from './auth';
-import { FIELDS, FIELD_ANGKA, SHEETS, hariIni, isSheet, tanggalSah, terisi, type Baris, type Field, type SheetId } from '@/lib/rumus';
+import { FIELDS, FIELD_ANGKA, KOLOM_DANA, NAMA_DANA, PUSAT, SHEETS, danaDisetujui, hariIni, isSheet, statusDana, tanggalSah, terisi, type Baris, type Field, type JenisDana, type SheetId } from '@/lib/rumus';
 
-const AMBIL = `id, pos, md, tanggal, nama, stok_awal, isi, jrg, harga, cash, transfer, giro, sisa_lama, hapus,
+const AMBIL = `id, pos, md, tanggal, nama, stok_awal, isi, jrg, harga, cash, transfer, giro, sisa_lama, hapus, ${KOLOM_DANA.join(', ')},
   to_char(dibuat at time zone 'Asia/Jakarta','YYYY-MM-DD') as dibuat, rev`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -48,22 +48,24 @@ export async function catat(c: PoolClient, daftar: Catat[]) {
 
 async function tulis(c: PoolClient, sheet: string, rows: Baris[], oleh: string) {
   if (!rows.length) return;
-  const kol = ['pos', ...FIELDS, 'hapus'];
+  const kol = ['pos', ...FIELDS, 'hapus', ...KOLOM_DANA];
   await c.query(`insert into baris (id, sheet, ${kol.join(',')}, diubah_oleh, rev)
     select x.id, $2, ${kol.map((k) => 'x.' + k).join(',')}, $3, nextval('rev_seq')
     from jsonb_to_recordset($1::jsonb) as x(id uuid, pos double precision, tanggal date, nama text,
-      ${FIELD_ANGKA.map((f) => f + ' numeric').join(',')}, hapus boolean)
+      ${FIELD_ANGKA.map((f) => f + ' numeric').join(',')}, hapus boolean,
+      ${KOLOM_DANA.map((k) => `${k} ${k.endsWith('nilai') ? 'numeric' : k.endsWith('waktu') ? 'timestamptz' : 'text'}`).join(',')})
     on conflict (id) do update set ${kol.map((k) => `${k}=excluded.${k}`).join(',')},
       diubah=now(), diubah_oleh=excluded.diubah_oleh, rev=excluded.rev`, [JSON.stringify(rows), sheet, oleh]);
 }
 
 /** Terapkan satu kiriman. Kiriman dengan id yang sama tidak pernah diterapkan dua kali. */
-export async function terapkan(p: Pengguna, k: Kiriman): Promise<void> {
+export async function terapkan(p: Pengguna, k: Kiriman): Promise<string | undefined> {
   if (!k || !UUID.test(k.id) || !Array.isArray(k.ops) || k.ops.length > 2000) throw new Galat(400, 'Kiriman tidak sah.');
   if (p.peran === 'lihat') throw new Galat(403, 'Akun ini hanya bisa melihat data.');
   if (!isSheet(k.sheet) || !p.sheets.includes(k.sheet)) throw new Galat(403, 'Anda tidak punya akses ke sheet ini.');
   const sheet = k.sheet;
   k.ops.forEach(periksa);
+  let catatan: string | undefined;
   await transaksi(async (c) => {
     await kunci(c, sheet);
     const baru = await c.query('insert into kiriman (id, pengguna) values ($1,$2) on conflict do nothing', [k.id, p.id]);
@@ -89,9 +91,17 @@ export async function terapkan(p: Pengguna, k: Kiriman): Promise<void> {
       }
       const sebelumnya = terisi(b);
       if (o.pos !== undefined) b.pos = o.pos;
-      if (o.hapus !== undefined) b.hapus = o.hapus;
       const isi = { ...o.isi };
-      if (p.peran !== 'admin') delete isi.md; // modal hanya milik admin
+      let hapus = o.hapus;
+      if (p.peran !== 'admin') {
+        delete isi.md; // modal hanya milik admin
+        // Dana yang sudah disetujui pusat terkunci bagi cabang.
+        for (const j of ['transfer', 'giro'] as const) if (j in isi && isi[j] !== b[j] && statusDana(sheet, b, j)?.s === 'setuju') {
+          delete isi[j]; catatan = `${NAMA_DANA[j]} ${b.nama ?? ''} sudah disetujui pusat, jadi tidak diubah.`;
+        }
+        if (hapus && danaDisetujui(sheet, b)) { hapus = undefined; catatan = `Baris ${b.nama ?? ''} berisi dana yang sudah disetujui pusat, jadi tidak dihapus.`; }
+      }
+      if (hapus !== undefined) b.hapus = hapus;
       Object.assign(b, isi);
       if (!sebelumnya && terisi(b) && b.md === null && !('md' in isi && isi.md === null)) b.md = modal;
     }
@@ -108,6 +118,28 @@ export async function terapkan(p: Pengguna, k: Kiriman): Promise<void> {
       log.push({ sheet, baris: id, pengguna: p.username, aksi, nama: b.nama ?? a?.nama ?? null, rincian });
     }
     await catat(c, log);
+  });
+  return catatan;
+}
+
+/** Keputusan admin pusat atas satu transfer atau cek/giro cabang. */
+export async function putuskan(p: Pengguna, id: unknown, jenis: JenisDana, nilai: unknown, status: 'setuju' | 'tolak' | 'batal', alasan: string | null) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new Galat(400, 'Baris tidak dikenal.');
+  const a = jenis === 'transfer' ? 'tf' : 'gr';
+  return transaksi(async (c) => {
+    const s = (await c.query('select sheet from baris where id=$1', [id])).rows[0]?.sheet as SheetId | undefined;
+    if (!s) throw new Galat(404, 'Transaksi tidak ditemukan.');
+    if (s === PUSAT) throw new Galat(400, 'Transaksi pusat tidak perlu persetujuan.');
+    await kunci(c, s);
+    await cadanganHarian(c);
+    const b = (await c.query(`select ${AMBIL} from baris where id=$1`, [id])).rows[0] as Baris;
+    if (b.hapus) throw new Galat(409, 'Baris ini sudah dihapus cabang.');
+    if (!b[jenis] || b[jenis] !== nilai) throw new Galat(409, 'Nominalnya baru saja diubah cabang. Periksa lagi sebelum memutuskan.');
+    const batal = status === 'batal';
+    await c.query(`update baris set ${a}_nilai=$2, ${a}_status=$3, ${a}_oleh=$4, ${a}_waktu=case when $3::text is null then null else now() end, ${a}_catatan=$5,
+      rev=nextval('rev_seq') where id=$1`, [id, batal ? null : nilai, batal ? null : status, batal ? null : p.nama, batal ? null : alasan]);
+    await catat(c, [{ sheet: s, baris: id, pengguna: p.username, aksi: 'dana-' + status, nama: b.nama, rincian: { jenis, nilai, alasan } }]);
+    return s;
   });
 }
 
@@ -170,6 +202,7 @@ export async function pulihkan(p: Pengguna, gz: Buffer) {
       for (const b of d.baris[s.id]) {
         if (!Number.isFinite(b.pos)) throw 0;
         periksa({ baris: b.id, isi: Object.fromEntries(FIELDS.map((f) => [f, b[f] ?? null])) });
+        for (const s of [b.tf_status, b.gr_status]) if (s != null && s !== 'setuju' && s !== 'tolak') throw 0;
       }
     }
   } catch { throw new Galat(400, 'File ini bukan cadangan ANUGRAH JAYA yang sah.'); }

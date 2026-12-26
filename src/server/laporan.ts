@@ -5,7 +5,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Galat, wajibSheet, type Pengguna } from './auth';
 import { semuaBaris } from './data';
-import { angka, format, hariIni, hitung, jumlahKolom, KOLOM, KOLOM_JUMLAH, LABEL_REKAP, namaSheet, susun, tanggalSah, tgl } from '@/lib/rumus';
+import { angka, format, hariIni, hitung, jumlahKolom, KOLOM, KOLOM_JUMLAH, LABEL_REKAP, namaSheet, statusDana, susun, tanggalSah, tgl } from '@/lib/rumus';
 
 export async function susunLaporan(p: Pengguna, q: URLSearchParams) {
   const mana = q.get('sheet') || 'gabungan', dari = q.get('dari') || null, sampai = q.get('sampai') || null;
@@ -58,6 +58,8 @@ export async function keExcel(l: Laporan): Promise<Buffer> {
         cell.border = kotak; cell.numFmt = FMT[k.jenis];
         if (['D', 'E', 'F'].includes(k.huruf)) cell.alignment = { horizontal: 'center' };
         if (v === null) return;
+        const dana = k.key === 'transfer' || k.key === 'giro' ? statusDana(b.sheet, x, k.key) : null;
+        if (dana && dana.s !== 'setuju') cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: dana.s === 'tolak' ? 'FFFFC9C4' : 'FFFFE8BF' } };
         if (k.jenis === 'tanggal') cell.value = new Date(v + 'T00:00:00Z');
         else if (k.huruf === 'H') cell.value = b.nyambung.has(x.id) ? { formula: `L${n - 1}`, result: v as number } : v;
         else if (k.rumus && !k.field && k.huruf !== 'D') cell.value = { formula: k.rumus(n).slice(1), result: v as number };
@@ -86,7 +88,7 @@ export async function keExcel(l: Laporan): Promise<Buffer> {
     r.values = [k.label, ...l.bagian.map((b) => b.rekap[k.key] ?? ''), ...(l.gabungan ? [l.total[k.key] ?? ''] : [])];
     r.eachCell((c, n) => { c.border = kotak; if (n > 1) c.numFmt = FMT[k.jenis]; });
   });
-  let n = 16;
+  let n = 7 + LABEL_REKAP.length;
   const tabel = (judul: string, kepalaTabel: string[], rows: (string | number | Date | null)[][], f: string[]) => {
     ws.getCell(n, 1).value = judul; ws.getCell(n, 1).font = { bold: true, size: 12, color: { argb: NAVY } };
     ws.getRow(n + 1).values = kepalaTabel; kepala(ws.getRow(n + 1));

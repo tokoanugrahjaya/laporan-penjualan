@@ -2,10 +2,11 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, FileSpreadsheet, FileText, Pencil, Printer, RotateCcw, UserPlus } from 'lucide-react';
-import { angka, bacaAngka, format, hariIni, jumlahKolom, KOLOM, KOLOM_JUMLAH, LABEL_REKAP, namaSheet, SHEETS, susun, type SheetId } from '@/lib/rumus';
+import { angka, bacaAngka, format, hariIni, jumlahKolom, KOLOM, KOLOM_JUMLAH, LABEL_REKAP, NAMA_DANA, namaSheet, type JenisDana, SHEETS, susun, type SheetId } from '@/lib/rumus';
 import { GalatApi, minta, type Gudang, type Pengguna } from '@/lib/gudang';
 import { Dialog, Sandi } from './Ui';
 import { PilihTanggal } from './Rekap';
+import { Tanggal } from './Tanggal';
 
 type Umum = { g: Gudang; tutup(): void; pesan(m: string): void };
 const waktu = (s: string) => new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(s)).replace(',', '');
@@ -80,7 +81,7 @@ function Cetakan({ g, mana, dari, sampai }: { g: Gudang; mana: string; dari: str
 }
 
 // ---------- Riwayat ----------
-const AKSI: Record<string, string> = { tambah: 'Menambah', ubah: 'Mengubah', hapus: 'Menghapus', pulihkan: 'Mengembalikan', modal: 'Mengatur modal per Kg', cadangan: 'Memulihkan cadangan' };
+const AKSI: Record<string, string> = { tambah: 'Menambah', ubah: 'Mengubah', hapus: 'Menghapus', pulihkan: 'Mengembalikan', modal: 'Mengatur modal per Kg', cadangan: 'Memulihkan cadangan', 'dana-setuju': 'Menyetujui dana', 'dana-tolak': 'Menolak dana', 'dana-batal': 'Membatalkan keputusan dana' };
 export function PanelRiwayat({ g, sheet, baris, tutup, pesan }: Umum & { sheet: SheetId; baris?: string }) {
   const [d, setD] = useState<any[] | null>(null), [habis, setHabis] = useState(false), [galat, setGalat] = useState('');
   const muat = async (sebelum?: number) => {
@@ -103,7 +104,7 @@ export function PanelRiwayat({ g, sheet, baris, tutup, pesan }: Umum & { sheet: 
       {d?.length === 0 && <p className="catatan">Belum ada perubahan.</p>}
       <ol className="riwayat">{d?.map((r) => <li key={r.id}>
         <div><b>{AKSI[r.aksi] ?? r.aksi}{r.nama ? ` ${r.nama}` : ''}</b><small>{r.pengguna} · {waktu(r.waktu)}</small></div>
-        {r.aksi === 'cadangan' ? <p>Data {waktu(r.rincian.waktu)}, {r.rincian.baris} baris</p> : <ul>{Object.entries(r.rincian as Record<string, any>).filter(([, v]) => Array.isArray(v)).map(([f, [a, z]]) => <li key={f}>{KOLOM.find((k) => k.field === f)?.judul}: {r.aksi === 'tambah' ? tampil(f, z) : <><s>{tampil(f, a)}</s> → {tampil(f, z)}</>}</li>)}{r.rincian.mulai && <li>{r.rincian.baris} baris lama ikut diubah</li>}</ul>}
+        {r.aksi === 'cadangan' ? <p>Data {waktu(r.rincian.waktu)}, {r.rincian.baris} baris</p> : r.aksi.startsWith('dana-') ? <p>{NAMA_DANA[r.rincian.jenis as JenisDana]} {format(r.rincian.nilai, 'rp')}{r.rincian.alasan ? `: ${r.rincian.alasan}` : ''}</p> : <ul>{Object.entries(r.rincian as Record<string, any>).filter(([, v]) => Array.isArray(v)).map(([f, [a, z]]) => <li key={f}>{KOLOM.find((k) => k.field === f)?.judul}: {r.aksi === 'tambah' ? tampil(f, z) : <><s>{tampil(f, a)}</s> → {tampil(f, z)}</>}</li>)}{r.rincian.mulai && <li>{r.rincian.baris} baris lama ikut diubah</li>}</ul>}
         {r.aksi === 'hapus' && r.hapus && g.p.peran !== 'lihat' && <button className="polos" onClick={() => kembalikan(r)}><RotateCcw size={14} /> Kembalikan baris</button>}
       </li>)}</ol>
       {d && !habis && <button className="polos" onClick={() => muat(d[d.length - 1].id)}>Muat lebih lama</button>}
@@ -134,7 +135,7 @@ export function PanelModal({ g, sheet, tutup, pesan }: Umum & { sheet: SheetId }
       <label className="isian">Modal per Kg (Rp)<input inputMode="decimal" value={nilai} onChange={(e) => setNilai(e.target.value)} autoFocus /></label>
       <p className="catatan">Dipakai otomatis untuk setiap baris baru. Baris lama tetap memakai modal saat transaksi itu dicatat.</p>
       <label className="cek"><input type="checkbox" checked={ikut} onChange={(e) => setIkut(e.target.checked)} /> Ubah juga baris yang sudah ada mulai tanggal</label>
-      {ikut && <input type="date" value={mulai} onChange={(e) => setMulai(e.target.value)} required />}
+      {ikut && <Tanggal label="Mulai tanggal" nilai={mulai} ubah={setMulai} wajib />}
       {galat && <div className="galat" role="alert">{galat}</div>}
       <div className="kaki"><button type="button" className="polos" onClick={tutup}>Batal</button><button className="utama" disabled={sibuk || !s.length}>{sibuk ? 'Menyimpan...' : 'Simpan modal'}</button></div>
     </form></Dialog>
@@ -142,7 +143,7 @@ export function PanelModal({ g, sheet, tutup, pesan }: Umum & { sheet: SheetId }
 }
 
 // ---------- Pengguna ----------
-const PERAN = { admin: 'Admin: semua akses', operator: 'Operator: isi dan ubah data cabang', lihat: 'Pengamat: hanya melihat' } as const;
+const PERAN = { admin: 'Admin pusat: semua cabang dan persetujuan dana', operator: 'Operator cabang: isi data cabangnya saja', lihat: 'Pengamat: hanya melihat' } as const;
 type Akun = Pengguna & { aktif: boolean };
 export function PanelPengguna({ g, tutup, pesan }: Umum) {
   const [d, setD] = useState<Akun[] | null>(null), [galat, setGalat] = useState(''), [sibuk, setSibuk] = useState(false);
@@ -157,7 +158,7 @@ export function PanelPengguna({ g, tutup, pesan }: Umum) {
     <Dialog judul={f.id ? `Ubah akun ${f.username}` : 'Tambah pengguna'} tutup={() => { setF(null); setGalat(''); }}><form onSubmit={simpan}>
       <label className="isian">Nama<input value={f.nama ?? ''} onChange={(e) => setF({ ...f, nama: e.target.value })} required /></label>
       <label className="isian">Username / Email<input value={f.username ?? ''} onChange={(e) => setF({ ...f, username: e.target.value })} required autoCapitalize="none" autoComplete="off" /></label>
-      <label className="isian">Peran<select value={f.peran} onChange={(e) => setF({ ...f, peran: e.target.value as Akun['peran'] })}>{Object.entries(PERAN).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+      <div className="isian">Peran<div className="pilihan" role="radiogroup">{Object.entries(PERAN).map(([k, v]) => <button type="button" role="radio" aria-checked={f.peran === k} key={k} onClick={() => setF({ ...f, peran: k as Akun['peran'] })}><i />{v}</button>)}</div></div>
       {f.peran !== 'admin' && <div className="isian">Cabang yang boleh dibuka<div className="keping">{SHEETS.map((s) => <button type="button" key={s.id} aria-pressed={f.sheets!.includes(s.id)} onClick={() => setF({ ...f, sheets: f.sheets!.includes(s.id) ? f.sheets!.filter((x) => x !== s.id) : [...f.sheets!, s.id] })}>{s.nama}</button>)}</div></div>}
       {f.id ? <label className="isian">Password baru (kosongkan bila tidak diganti)<input type="text" value={f.sandi} minLength={8} onChange={(e) => setF({ ...f, sandi: e.target.value })} autoComplete="off" /></label> : <Sandi label="Password (minimal 8 karakter)" value={f.sandi} onChange={(v) => setF({ ...f, sandi: v })} baru />}
       {f.id && f.id !== g.p.id && <label className="cek"><input type="checkbox" checked={f.aktif} onChange={(e) => setF({ ...f, aktif: e.target.checked })} /> Akun aktif</label>}
@@ -224,10 +225,13 @@ export function PanelBantuan({ tutup }: { tutup(): void }) {
       <table className="pintasan"><tbody>{p.map(([a, b]) => <tr key={a}><th>{a}</th><td>{b}</td></tr>)}</tbody></table>
       <h3>Aturan perhitungan</h3>
       <ul className="aturan">
+        <li>Kolom berjudul <b>kuning</b> dengan sel putih diisi sendiri. Kolom berjudul <b>biru tua</b> dengan sel abu-abu terisi otomatis.</li>
+        <li>Ikon printer di kolom Aksi mencetak kuitansi baris itu. Blok beberapa baris dulu untuk mencetak semuanya. Nomor kuitansi bisa dicari atau dipindai barcodenya di kotak pencarian.</li>
         <li>Fee = Harga − Md. TTL Fee = Fee × Kg. Kg = Isi × Jrg. Stok Akhir = Stok Awal − Kg. Harga Jual = Kg × Harga.</li>
-        <li>Stok Awal mengikuti Stok Akhir baris di atasnya. Bila ada stok masuk, ketik angka baru; sel diberi tanda segitiga biru. Hapus isinya untuk kembali otomatis.</li>
+        <li>Stok Awal mengikuti Stok Akhir baris di atasnya. Bila ada stok masuk, ketik angka baru; sel menjadi putih dengan segitiga biru. Hapus isinya untuk kembali otomatis.</li>
         <li>Sisa Sekarang = Harga Jual − (Cash + Transfert + Cek/Giro). Total Sisa = Sisa Sekarang + Sisa Nota Lama.</li>
         <li>Tanda segitiga jingga di Sisa Nota Lama berarti pelanggan masih punya sisa dari nota sebelumnya. Selama kosong, sisa itu tetap dihitung sebagai piutang di Rekap. Isi 0 bila sudah lunas.</li>
+        <li>Transfert dan Cek/Giro di Cikoneng dan Tasikmalaya menunggu persetujuan admin pusat: kuning = menunggu, hijau = disetujui dan terkunci bagi cabang, merah = ditolak. Bila nominalnya diubah, statusnya kembali menunggu.</li>
         <li>Angka boleh diketik 19700, 19.700, atau hitungan seperti =35*15.</li>
       </ul>
     </Dialog>

@@ -27,5 +27,9 @@ Uji rumus: `npm test` (membandingkan hasil dengan angka buku Excel).
 - Total piutang diambil dari posisi terakhir tiap pelanggan. Sisa Nota Lama kosong berarti belum diisi, sehingga hutang sebelumnya tetap dihitung; isi 0 bila lunas.
 - Setiap kiriman punya id unik dan hanya diterapkan sekali, sehingga kirim ulang setelah koneksi putus tidak menggandakan data.
 
+- Transfer dan cek/giro di cabang harus disetujui admin pusat (tab Persetujuan). Persetujuan berlaku untuk nominal yang dicek; bila nominal berubah, statusnya kembali menunggu. Rumus sisa tidak bergantung pada status ini.
+
 ## Peran
-Admin: semua akses, modal, pengguna, cadangan. Operator: isi dan ubah cabang yang diizinkan. Pengamat: hanya melihat.
+Kolom berjudul kuning diisi pengguna, kolom navy terisi otomatis. Kolom Aksi mencetak kuitansi (3 per A4, dengan barcode) dan menghapus baris.
+
+Admin pusat: semua akses, modal, pengguna, cadangan, persetujuan dana. Operator: isi dan ubah cabang yang diizinkan. Pengamat: hanya melihat.

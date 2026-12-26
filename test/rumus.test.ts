@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hitung, rekap, bacaAngka, bacaTanggal, KOLOM, type Baris } from '../src/lib/rumus.ts';
+import { hitung, rekap, statusDana, bacaAngka, bacaTanggal, KOLOM, type Baris } from '../src/lib/rumus.ts';
+import { lunas, nomorKuitansi, terbilang } from '../src/lib/kuitansi.ts';
 
 const b = (o: Partial<Baris>, i = 0): Baris => ({
   id: 'r' + i, pos: i, md: 17753, tanggal: '2026-12-22', nama: 'X', stok_awal: null, isi: 15, jrg: null, harga: null,
@@ -73,4 +74,24 @@ test('membaca tanggal', () => {
   assert.equal(bacaTanggal('2026-12-22'), '2026-12-22');
   assert.equal(bacaTanggal('12/22/2026'), undefined);
   assert.equal(bacaTanggal('31/02/2026'), undefined);
+});
+
+test('persetujuan dana hanya untuk cabang dan gugur bila nominal berubah', () => {
+  const x = b({ transfer: 500, tf_nilai: 500, tf_status: 'setuju' });
+  assert.equal(statusDana('bandung', x, 'transfer'), null);
+  assert.equal(statusDana('cikoneng', x, 'transfer')?.s, 'setuju');
+  assert.equal(statusDana('cikoneng', { ...x, transfer: 600 }, 'transfer')?.s, 'menunggu');
+  assert.equal(statusDana('cikoneng', { ...x, transfer: 0 }, 'transfer'), null);
+  const h = hitung([x, b({ transfer: 100, giro: 50, gr_nilai: 50, gr_status: 'tolak' }, 1)]);
+  assert.equal(rekap('cikoneng', h).rekap.tunggu, 150);
+  assert.equal(rekap('bandung', h).rekap.tunggu, 0);
+});
+
+test('kuitansi: terbilang, nomor tetap, dan status lunas', () => {
+  const t: [number, string][] = [[10290000, 'sepuluh juta dua ratus sembilan puluh ribu rupiah'], [4432500, 'empat juta empat ratus tiga puluh dua ribu lima ratus rupiah'], [1111, 'seribu seratus sebelas rupiah'], [15000, 'lima belas ribu rupiah'], [100000, 'seratus ribu rupiah'], [1000000, 'satu juta rupiah'], [0, 'nol rupiah'], [2000000017, 'dua miliar tujuh belas rupiah']];
+  for (const [n, s] of t) assert.equal(terbilang(n), s);
+  assert.equal(nomorKuitansi('cikoneng', { id: '3f9a2cde-0000', tanggal: '2026-12-22' }), 'AJ-CKN-261222-3F9A2C');
+  const [a] = hitung([b({ jrg: 1, harga: 20000, transfer: 300000 })]);
+  assert.equal(lunas('bandung', a), true);
+  assert.equal(lunas('cikoneng', a), false); // transfer cabang belum disetujui
 });

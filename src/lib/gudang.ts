@@ -244,7 +244,7 @@ export class Gudang {
         if (kloter.length && (besar > 4000 || kloter.length >= 200)) break;
         kloter.push(a);
       }
-      const { hasil } = await minta<{ hasil: { id: string; ok: boolean; error?: string }[] }>('/api/simpan', { json: { kiriman: kloter.map((a) => a.k) } });
+      const { hasil } = await minta<{ hasil: { id: string; ok: boolean; error?: string; catatan?: string }[] }>('/api/simpan', { json: { kiriman: kloter.map((a) => a.k) } });
       const jawab = new Map(hasil.map((h) => [h.id, h]));
       const beres = kloter.filter((a) => jawab.has(a.k.id) && this.p.sheets.includes(a.k.sheet));
       const asing = kloter.filter((a) => !this.p.sheets.includes(a.k.sheet)); // akses sudah dicabut
@@ -254,6 +254,8 @@ export class Gudang {
       for (const s of new Set(beres.map((a) => a.k.sheet))) this.timpa(s, new Set(beres.filter((a) => a.k.sheet === s).flatMap((a) => a.k.ops.map((o) => o.baris))));
       const tolak = hasil.find((h) => !h.ok);
       if (tolak) this.onPesan(`Sebagian perubahan ditolak: ${tolak.error}`);
+      const catatan = hasil.find((h) => h.catatan)?.catatan;
+      if (catatan) this.onPesan(catatan);
       this.terakhir = new Date();
       this.kabar();
     }

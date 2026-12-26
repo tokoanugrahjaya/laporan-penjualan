@@ -3,14 +3,15 @@ import { useMemo, useState } from 'react';
 import { FileSpreadsheet } from 'lucide-react';
 import { format, hariIni, LABEL_REKAP, namaSheet, susun, tgl } from '@/lib/rumus';
 import type { Gudang } from '@/lib/gudang';
+import { Tanggal } from './Tanggal';
 
 export function PilihTanggal({ dari, sampai, ubah }: { dari: string; sampai: string; ubah(d: string, s: string): void }) {
   const h = hariIni(), cepat: [string, string, string][] = [['Hari ini', h, h], ['Bulan ini', h.slice(0, 8) + '01', h], ['Tahun ini', h.slice(0, 5) + '01-01', h], ['Semua', '', '']];
   return (
     <div className="pilihtgl">
       <div className="keping">{cepat.map(([l, a, b]) => <button type="button" key={l} aria-pressed={dari === a && sampai === b} onClick={() => ubah(a, b)}>{l}</button>)}</div>
-      <label>Dari <input type="date" value={dari} max={sampai || undefined} onChange={(e) => ubah(e.target.value, sampai)} /></label>
-      <label>Sampai <input type="date" value={sampai} min={dari || undefined} onChange={(e) => ubah(dari, e.target.value)} /></label>
+      <div>Dari <Tanggal label="Dari" nilai={dari} maks={sampai || undefined} ubah={(v) => ubah(v, sampai)} /></div>
+      <div>Sampai <Tanggal label="Sampai" nilai={sampai} min={dari || undefined} ubah={(v) => ubah(dari, v)} /></div>
     </div>
   );
 }
@@ -27,7 +28,8 @@ export function Rekap({ g, versi, laporan }: { g: Gudang; versi: number; laporan
         <button className="utama" onClick={() => laporan(...t)}><FileSpreadsheet size={16} /> Unduh / cetak</button></div>
       <PilihTanggal dari={t[0]} sampai={t[1]} ubah={(a, b) => setT([a, b])} />
       {siap.length < g.p.sheets.length && <p className="catatan">Memuat data cabang...</p>}
-      <dl className="kartu">{LABEL_REKAP.map((k) => <div key={k.key} className={k.key === 'piutang' ? 'merah' : k.key === 'jual' ? 'navy' : ''}><dt>{k.label}</dt><dd>{format(l.total[k.key], k.jenis) || '-'}</dd></div>)}</dl>
+      {l.total.tunggu > 0 && <p className="tunggu">{format(l.total.tunggu, 'rp')} dari transfer dan cek/giro cabang <b>belum disetujui pusat</b>. Nilai itu sudah ikut dihitung sebagai pembayaran di angka berikut.</p>}
+      <dl className="kartu">{LABEL_REKAP.filter((k) => k.key !== 'tunggu').map((k) => <div key={k.key} className={k.key === 'piutang' ? 'merah' : k.key === 'jual' ? 'navy' : ''}><dt>{k.label}</dt><dd>{format(l.total[k.key], k.jenis) || '-'}</dd></div>)}</dl>
       {banyak && <section><h2>Per cabang</h2><div className="gulirx"><table><thead><tr><th>Ringkasan</th>{l.bagian.map((b) => <th key={b.sheet}>{b.nama}</th>)}<th>Gabungan</th></tr></thead>
         <tbody>{LABEL_REKAP.map((k) => <tr key={k.key}><th>{k.label}</th>{l.bagian.map((b) => <td key={b.sheet}>{format(b.rekap[k.key], k.jenis) || '-'}</td>)}<td><b>{format(l.total[k.key], k.jenis) || '-'}</b></td></tr>)}</tbody></table></div></section>}
       <div className="duakolom">
