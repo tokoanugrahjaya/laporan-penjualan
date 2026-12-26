@@ -1,0 +1,2 @@
+{ "name": "ANUGRAH JAYA – Laporan Penjualan", "short_name": "Anugrah Jaya", "start_url": "/", "display": "standalone", "background_color": "#ffffff", "theme_color": "#001f54",
+  "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }, { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }] }
